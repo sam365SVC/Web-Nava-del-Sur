@@ -1,0 +1,34 @@
+version: '3.8'
+
+services:
+  api-cliente-chofer:
+    build: .
+    container_name: api_cliente_chofer_container
+    ports:
+      - "8081:8080"
+    environment:
+      - DB_HOST=postgres_db
+      - DB_USER=sam2002
+      - DB_PASSWORD=Svillca2002$SVC
+      - DB_NAME=Db_ClienteChofer
+      - DB_PORT=5432
+    depends_on:
+      - postgres_db
+    networks:
+      - naval_sur_network
+  postgres_db:
+    image: postgres:15-alpine
+    container_name: naval_sur_postgres
+    environment:
+      POSTGRES_USER: sam2002
+      POSTGRES_PASSWORD: Svillca2002$SVC
+      POSTGRES_DB: Db_ClienteChofer
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./postgres-data:/var/lib/postgresql/data
+    networks:
+      - naval_sur_network
+networks:
+  naval_sur_network:
+    driver: bridge

@@ -1,0 +1,73 @@
+version: '3.8'
+services:
+  api-chofer:
+    build: ./ApiChofer 
+    container_name: ms_chofer_api
+    ports:
+      - "8080:8080"
+    environment:
+      - DB_HOST=db-chofer
+      - DB_USER=sam2002
+      - DB_PASSWORD=Svillca2002$SVC
+      - DB_NAME=Db_Chofer
+      - DB_PORT=5432
+    depends_on:
+      db-chofer:
+        condition: service_healthy
+    networks:
+      - naval_sur_network
+  db-chofer:
+    image: postgres:15-alpine
+    container_name: ms_chofer_db
+    environment:
+      POSTGRES_USER: sam2002
+      POSTGRES_PASSWORD: Svillca2002$SVC
+      POSTGRES_DB: Db_Chofer
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data_chofer:/var/lib/postgresql/data
+    networks:
+      - naval_sur_network
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U sam2002 -d Db_Chofer"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  api-cliente-chofer:
+    build: ./ApiClienteChofer
+    container_name: ms_cliente_chofer_api
+    ports:
+      - "8081:8080"
+    environment:
+      - DB_HOST=db-cliente-chofer
+      - DB_USER=sam2002
+      - DB_PASSWORD=Svillca2002$SVC
+      - DB_NAME=Db_ClienteChofer
+      - DB_PORT=5432
+      # IMPORTANTE: Aquí le dices dónde está la otra API
+      - API_CHOFER_URL=http://api-chofer:8080
+    depends_on:
+      - db-cliente-chofer
+    networks:
+      - naval_sur_network
+  db-cliente-chofer:
+    image: postgres:15-alpine
+    container_name: ms_cliente_chofer_db
+    environment:
+      POSTGRES_USER: sam2002
+      POSTGRES_PASSWORD: Svillca2002$SVC
+      POSTGRES_DB: Db_ClienteChofer
+    ports:
+      - "5433:5432"
+    volumes:
+      - pg_data_cliente:/var/lib/postgresql/data
+    networks:
+      - naval_sur_network
+networks:
+  naval_sur_network:
+    driver: bridge
+  
+volumes:
+  pg_data_chofer:
+  pg_data_cliente:

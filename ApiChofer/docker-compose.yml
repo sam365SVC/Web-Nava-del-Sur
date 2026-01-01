@@ -1,0 +1,38 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: sam2002
+      POSTGRES_PASSWORD: svillca2002
+      POSTGRES_DB: DB_Chofer
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      # CORRECCIÓN 1: Es CMD-SHELL, no CMD-SMELL
+      # CORRECCIÓN 2: Usa 'sam2002' en el test, porque 'postgres' podría no existir si definiste un usuario personalizado.
+      test: ["CMD-SHELL", "pg_isready -U sam2002 -d DB_Chofer"] 
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      - DB_HOST=db
+      - DB_USER=sam2002
+      - DB_PASSWORD=svillca2002
+      - DB_NAME=DB_Chofer
+      - DB_PORT=5432
+    # CORRECCIÓN 3: Solo un bloque depends_on (el que tiene la condicion)
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg_data:
