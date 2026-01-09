@@ -2,22 +2,26 @@ package handler
 
 import (
 	requestloggind "ApiChofer/RequestLoggind"
+	"ApiChofer/dto"
 	"ApiChofer/services"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/labstack/echo/v4"
 )
 
 type LoggindHadler struct {
+	logginEmail		*services.LoggindServices
 	clienteChofer	*services.ClienteChoferServices
 	admin			*services.AdminServices
 	jtw				*services.JwtService
 }
 
-func NewLoggindHadler(serviceClienteChofer *services.ClienteChoferServices, serviceAdmin *services.AdminServices,JWT *services.JwtService)*LoggindHadler{
+func NewLoggindHadler(serviceLoggindEmail *services.LoggindServices,serviceClienteChofer *services.ClienteChoferServices, serviceAdmin *services.AdminServices,JWT *services.JwtService)*LoggindHadler{
 	return &LoggindHadler{
+		logginEmail: serviceLoggindEmail,
 		clienteChofer: serviceClienteChofer,
 		admin: serviceAdmin,
 		jtw: JWT,
@@ -36,32 +40,56 @@ func (h *LoggindHadler)Loggind(c echo.Context)error{
 			"error":"datos invalidos",
 		})
 	}
-	if !noSpaceRegex.MatchString(input.Password){
-		return c.JSON(http.StatusBadRequest,echo.Map{
-			"error":"la contraseña no puede tener espacios ni tab",
-		})
+	// Limpiar espacios extra por seguridad
+	input.UserName = strings.TrimSpace(input.UserName)
+	input.Password = strings.TrimSpace(input.Password)
+
+	if !noSpaceRegex.MatchString(input.Password) {
+		return c.JSON(http.StatusBadRequest, echo.Map{"error": "la contraseña no puede tener espacios ni tab"})
 	}
 	
 	if emailRegex.MatchString(input.UserName){
+		
+		responseApiUsuarioFindGmail,status,err:=h.logginEmail.GetFindEmail(c.Request().Context(),dto.ApiUsuarioInputFindGmail{
+			Gmail: input.UserName,
+		})
+		if err!=nil {
+			c.Logger().Errorf("FALLO INTERNO LOGGIND: %v|INPUT: %v",err,input)
+			switch status {
+			case http.StatusInternalServerError:
+				return c.JSON(status,echo.Map{
+					"error":"fallo la aplicacion intente de nuevo",
+				})
+			case http.StatusBadGateway:
+				return c.JSON(status,echo.Map{
+					"error":"error contactando Api Usuario",
+				})
+			case http.StatusNotFound:
+				return c.JSON(status,echo.Map{
+					"error":"credenciales inválidas",
+				})
+			default:
+				return c.JSON(http.StatusInternalServerError,echo.Map{
+					"error":"contacte con soporte urgentemente",
+				})
+			}
+		}
 		type loggindVariable struct{
 			id		int
 			rol		string
-			verify 	bool
 			status 	int
 			err		error
 		}
 		var wg sync.WaitGroup
-		
 		var loggindAdmin loggindVariable
 		var loggindClienteCHofer loggindVariable
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			id,verify,status,err:=h.clienteChofer.LoggindClienteCHoferEmail(c.Request().Context(),input)
+			id,status,err:=h.clienteChofer.LoggindClienteCHoferEmail(c.Request().Context(),responseApiUsuarioFindGmail,input.Password)
 			loggindClienteCHofer=loggindVariable{
 				id: id,
 				rol: "chofer",
-				verify:verify,
 				status:status,
 				err:err,
 			}
@@ -69,25 +97,19 @@ func (h *LoggindHadler)Loggind(c echo.Context)error{
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			id,rol,verify,status,err:=h.admin.LoggindAdmin(c.Request().Context(),input)
+			id,rol,status,err:=h.admin.LoggindAdmin(c.Request().Context(),responseApiUsuarioFindGmail,input.Password)
 			loggindAdmin=loggindVariable{
 				id: id,
 				rol: rol,
-				verify:verify,
 				status:status,
 				err:err,
 			}
 		}()
 		wg.Wait()
-		if loggindAdmin.verify {
-			if loggindAdmin.status!=http.StatusOK {
-				return c.JSON(loggindAdmin.status,echo.Map{
-					"error":loggindAdmin.err.Error(),
-				})
-			}
+		if loggindAdmin.status==http.StatusOK {
 			jwt,err:=h.jtw.GenerateToken(loggindAdmin.id,loggindAdmin.rol)
 			if err!=nil {
-				return c.JSON(http.StatusBadRequest,echo.Map{
+				return c.JSON(http.StatusInternalServerError,echo.Map{
 					"error":"error creando token",
 				})
 			}
@@ -96,16 +118,11 @@ func (h *LoggindHadler)Loggind(c echo.Context)error{
 				"token":jwt,
 			})
 		}
-		if loggindClienteCHofer.verify {
+		if loggindClienteCHofer.status==http.StatusOK {
 			jwt,err:=h.jtw.GenerateToken(loggindClienteCHofer.id,loggindClienteCHofer.rol)
 			if err!=nil {
-				return c.JSON(http.StatusBadRequest,echo.Map{
+				return c.JSON(http.StatusInternalServerError,echo.Map{
 					"error":"error creando token",
-				})
-			}
-			if loggindClienteCHofer.status!=http.StatusOK {
-				return c.JSON(loggindClienteCHofer.status,echo.Map{
-					"error":loggindClienteCHofer.err.Error(),
 				})
 			}
 			return c.JSON(http.StatusOK,echo.Map{
@@ -113,24 +130,43 @@ func (h *LoggindHadler)Loggind(c echo.Context)error{
 				"token":jwt,
 			})
 		}
-		return c.JSON(http.StatusUnauthorized,echo.Map{
-			"mensaje":"Fallo la autentificacion",
-			"admin":echo.Map{
-				"status":loggindAdmin.status,
-				"error":loggindAdmin.err.Error(),
-			},
-			"cliente_chofer":echo.Map{
-				"status":loggindClienteCHofer.status,
-				"error":loggindClienteCHofer.err.Error(),
-			},
+		c.Logger().Errorf("FALLO INTERNO LOGGIND EMAIL: %v|INPUT:%v",err,input)
+		if loggindAdmin.status==http.StatusInternalServerError || loggindClienteCHofer.status==http.StatusInternalServerError{
+			return c.JSON(http.StatusInternalServerError,echo.Map{
+				"error":"error interno",
+			})			
+		}
+		if loggindAdmin.status==http.StatusUnauthorized || loggindClienteCHofer.status==http.StatusUnauthorized{
+			return c.JSON(http.StatusUnauthorized,echo.Map{
+				"error":"contraseña incorrecta",
+			})
+		}
+		return c.JSON(http.StatusInternalServerError,echo.Map{
+			"error":"comuniquese con soporte urgentemente",
 		})
 	}
 	if geaRegex.MatchString(input.UserName) {
-		id,_,status,err:=h.clienteChofer.LoggindClienteCHoferGea(c.Request().Context(),input)
+		id,status,err:=h.clienteChofer.LoggindClienteCHoferGea(c.Request().Context(),input)
 		if status!=http.StatusOK {
-			return c.JSON(status,echo.Map{
-				"error":err.Error(),
-			})
+			c.Logger().Errorf("FALLO INTERNO LOGGIND GEA: %v|INPUT:%v",err,input)
+			switch status {
+			case http.StatusInternalServerError:
+				return c.JSON(status,echo.Map{
+					"error":"error interno",
+				})
+			case http.StatusNotFound:
+				return c.JSON(status,echo.Map{
+					"error":"gea no encontrado",
+				})
+			case http.StatusUnauthorized:
+				return c.JSON(status,echo.Map{
+					"error":"contraseña incorrecta",
+				})
+			default:
+				return c.JSON(http.StatusInternalServerError,echo.Map{
+					"error":"comuniquese urgentemente con soporte",
+				})
+			}
 		}
 		return c.JSON(http.StatusOK,echo.Map{
 			"mensaje":"loggind exitoso chofer gea",

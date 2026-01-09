@@ -13,16 +13,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 )
 
 type ClienteChoferServices struct {
 	client *ent.Client
+	baseURL string
 }
 
-func NewClienteChoferService(client *ent.Client) *ClienteChoferServices{
+func NewClienteChoferService(client *ent.Client,baseURL string) *ClienteChoferServices{
 	return &ClienteChoferServices{
 		client: client,
+		baseURL: baseURL,
 	}
 }
 
@@ -62,38 +63,44 @@ func (s *ClienteChoferServices)GetAllClienteChofer(ctx context.Context) ([]dto.A
 	return resp,nil
 }
 
-func (s *ClienteChoferServices)CreateClienteChofer(ctx context.Context,input dto.ClienteChoferCreate) (dto.ClienteChoferResponse,error){
+func (s *ClienteChoferServices)CreateClienteChofer(ctx context.Context,input dto.ClienteChoferCreate) (dto.ClienteChoferResponse,int,error){
 	
 	requestBody,err:=json.Marshal(map[string]int{
 		"CI":input.CIChofer,
 	})
 	if err!=nil {
-		return dto.ClienteChoferResponse{},fmt.Errorf("error creando JSON: %w",err)
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error creando JSON: %w",err)
 	}
-	req,err:=http.NewRequestWithContext(ctx,"POST","http://api-chofer:8080/chofer/CI",bytes.NewBuffer(requestBody))
+	url:=s.baseURL+"/api/v1/chofer/buscar/CI"
+	req,err:=http.NewRequestWithContext(ctx,"POST",url,bytes.NewBuffer(requestBody))
 	if err!=nil {
-		return dto.ClienteChoferResponse{},fmt.Errorf("error creando request: %w",err)
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error creando request: %w",err)
 	}
 	req.Header.Set("Content-Type","application/json")
 	clienteHttp:=&http.Client{}
 	resp,err:=clienteHttp.Do(req)
 	if err!=nil {
-		return dto.ClienteChoferResponse{},fmt.Errorf("error contactando API chofer: %w",err)
+		return dto.ClienteChoferResponse{},http.StatusBadGateway,fmt.Errorf("error contactando API chofer: %w",err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode!=http.StatusOK {
-		return dto.ClienteChoferResponse{},fmt.Errorf("la API chofer respondio con un error: %d",resp.StatusCode)
+		var errorResponse dto.ApiUsuarioError
+		if err:=json.NewDecoder(resp.Body).Decode(&errorResponse);err==nil &&errorResponse.Error!=""{
+			return dto.ClienteChoferResponse{},resp.StatusCode,fmt.Errorf("api usuario error: %s",errorResponse.Error)
+		}
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("la API chofer respondio con un error: %d",resp.StatusCode)
 	}
 	var datosChofer responseapi.GetFindCI
 	if err:=json.NewDecoder(resp.Body).Decode(&datosChofer);err!=nil{
-		return dto.ClienteChoferResponse{},fmt.Errorf("error al decodificar respuesta de chofer: %w",err)
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error al decodificar respuesta de chofer: %w",err)
 	}
 
 	tx,err:=s.client.Tx(ctx)
 	if err!=nil {
-		return dto.ClienteChoferResponse{},fmt.Errorf("error en transacion: %w",err)
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error en transacion: %w",err)
 	}
+	defer tx.Rollback()
 	var choferId int
 
 	choferId,err=tx.Chofer.
@@ -103,7 +110,7 @@ func (s *ClienteChoferServices)CreateClienteChofer(ctx context.Context,input dto
 	if err!=nil {
 		if !ent.IsNotFound(err) {
 			tx.Rollback()
-			return dto.ClienteChoferResponse{},fmt.Errorf("error al buscar chofer: %w",err)
+			return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error al buscar chofer: %w",err)
 		}
 		createChofer,err:=tx.Chofer.
 			Create().
@@ -111,7 +118,10 @@ func (s *ClienteChoferServices)CreateClienteChofer(ctx context.Context,input dto
 			Save(ctx)
 		if err!=nil {
 			tx.Rollback()
-			return dto.ClienteChoferResponse{},fmt.Errorf("error al crear chofer: %w",err)
+			if ent.IsConstraintError(err){
+				return dto.ClienteChoferResponse{},http.StatusConflict,fmt.Errorf("chofer repetido: %w",err)
+			}
+			return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error al crear chofer: %w",err)
 		}
 		choferId=createChofer.ID
 	}
@@ -123,15 +133,18 @@ func (s *ClienteChoferServices)CreateClienteChofer(ctx context.Context,input dto
 		SetSaldo(float64(input.Saldo)).
 		Save(ctx)
 	if err!=nil {
+		if ent.IsConstraintError(err) {
+			return dto.ClienteChoferResponse{},http.StatusConflict,fmt.Errorf("error cliente chofer repetido: %w",err)
+		}
 		tx.Rollback()
-		return dto.ClienteChoferResponse{},fmt.Errorf("error al crear Cliente Chofer: %w",err)
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error al crear Cliente Chofer: %w",err)
 	}
 	passwordStr:=fmt.Sprintf("NDS.%d",input.CIChofer)
 	passwordService:=NewPasswordService()
 	Hash,Salt,Algoritmo,err:=passwordService.HashPassword(passwordStr)
 	if err!=nil {
 		tx.Rollback()
-		return dto.ClienteChoferResponse{},err
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error encriptando: %w",err)
 	}
 	_, err=tx.PasswordChofer.Create().
 		SetPasswordHash(Hash).
@@ -141,10 +154,13 @@ func (s *ClienteChoferServices)CreateClienteChofer(ctx context.Context,input dto
 		Save(ctx)
 	if err!=nil {
 		tx.Rollback()
-		return dto.ClienteChoferResponse{},fmt.Errorf("error creando contraseña")
+		if ent.IsConstraintError(err) {
+			return dto.ClienteChoferResponse{},http.StatusConflict,fmt.Errorf("este chofer ya tiene una contraseña enlazada: %w",err)
+		}
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error creando contraseña")
 	}
 	if err:=tx.Commit();err!=nil {
-		return dto.ClienteChoferResponse{},fmt.Errorf("error haciendo commit de la transaccion: %w",err)
+		return dto.ClienteChoferResponse{},http.StatusInternalServerError,fmt.Errorf("error haciendo commit de la transaccion: %w",err)
 	}
 	return dto.ClienteChoferResponse{
 		Id: createClienteChofer.ID,
@@ -153,7 +169,7 @@ func (s *ClienteChoferServices)CreateClienteChofer(ctx context.Context,input dto
 		Placa: createClienteChofer.Placa,
 		Saldo: float32(createClienteChofer.Saldo),
 		PagadoHasta: createClienteChofer.PagadoHasta.String(),
-	},nil
+	},http.StatusOK,nil
 }
 func (s *ClienteChoferServices)DeleteClienteChofer(ctx context.Context,inputId int) (int,error){
 	tx,err:=s.client.Tx(ctx)
@@ -191,23 +207,17 @@ func (s *ClienteChoferServices)DeleteClienteChofer(ctx context.Context,inputId i
 	return http.StatusOK,nil
 }
 
-func(s *ClienteChoferServices)LoggindClienteCHoferEmail(ctx context.Context,inputLoggind requestloggind.RequestLoggind)(int,bool,int,error){
-	baseURL:=os.Getenv("API_CHOFER_URL")
-	loggindSevice:=NewLoggindServices(nil,baseURL)
-	UsuarioId,status,err:=loggindSevice.GetFindEmail(ctx,inputLoggind.UserName)
-	if err!=nil {
-		return 0,false,status,err
-	}
+func(s *ClienteChoferServices)LoggindClienteCHoferEmail(ctx context.Context,responseApiUsuario dto.ApiUsuarioResponseFindGmail,password string)(int,int,error){
 	tx,err:=s.client.Tx(ctx)
 	if err!=nil {
-		return 0,false,http.StatusInternalServerError,fmt.Errorf("error inciando tx: %w",err)
+		return 0,http.StatusInternalServerError,fmt.Errorf("error iniciando tx: %w",err)
 	}
 	defer tx.Rollback()
 	clienteChoferPassword,err:=tx.ClienteChofer.
 		Query().
 		Where(
 			clientechofer.HasChoferWith(
-				chofer.APIChoferIDEQ(UsuarioId),
+				chofer.APIChoferIDEQ(responseApiUsuario.Id),
 			),
 		).
 		WithPasswordChofer().
@@ -215,31 +225,34 @@ func(s *ClienteChoferServices)LoggindClienteCHoferEmail(ctx context.Context,inpu
 		Only(ctx)
 	if err!=nil {
 		if ent.IsNotFound(err) {
-			return 0,false,http.StatusNotFound,fmt.Errorf("error no se encontro al cliente")
+			return 0,http.StatusInternalServerError,fmt.Errorf("error al consular password chofer: %w",err)
 		}
-		return 0,false,http.StatusInternalServerError,fmt.Errorf("error DB: %w",err)
+		return 0,http.StatusInternalServerError,fmt.Errorf("error DB: %w",err)
 	}
 	if clienteChoferPassword.Edges.PasswordChofer==nil{
-		return 0,false,http.StatusInternalServerError,fmt.Errorf("inconsistente el cliente no tiene password")
+		return 0,http.StatusInternalServerError,fmt.Errorf("inconsistente el cliente no tiene password")
 	}
 	datosPassword:=clienteChoferPassword.Edges.PasswordChofer
 	
 	passwordService:=NewPasswordService()
-	verify:=passwordService.verifyPassword(datosPassword.Algoritmo,inputLoggind.Password,datosPassword.PasswordHash,datosPassword.PasswordSalt)
+	verify:=passwordService.verifyPassword(datosPassword.Algoritmo,
+											password,
+											datosPassword.PasswordHash,
+											datosPassword.PasswordSalt)
 
 	if !verify {
-		return 0,false,http.StatusUnauthorized,fmt.Errorf("contraseña incorrecta")
+		return 0,http.StatusUnauthorized,fmt.Errorf("contraseña incorrecta")
 	}
 	if err:=tx.Commit();err!=nil {
-		return 0,false,http.StatusInternalServerError,err
+		return 0,http.StatusInternalServerError,err
 	}
-	return clienteChoferPassword.Edges.Chofer.ID,true,http.StatusOK,nil
+	return clienteChoferPassword.Edges.Chofer.ID,http.StatusOK,nil
 
 }
-func(s *ClienteChoferServices)LoggindClienteCHoferGea(ctx context.Context,inputLoggind requestloggind.RequestLoggind)(int,bool,int,error){
+func(s *ClienteChoferServices)LoggindClienteCHoferGea(ctx context.Context,inputLoggind requestloggind.RequestLoggind)(int,int,error){
 	tx,err:=s.client.Tx(ctx)
 	if err!=nil {
-		return 0,false,http.StatusInternalServerError,fmt.Errorf("error haciendo tx: %w",err)
+		return 0,http.StatusInternalServerError,fmt.Errorf("error haciendo tx: %w",err)
 	}
 	defer tx.Rollback()
 	geaCliente,err:=tx.ClienteChofer.
@@ -250,21 +263,21 @@ func(s *ClienteChoferServices)LoggindClienteCHoferGea(ctx context.Context,inputL
 		Only(ctx)
 	if err!=nil{
 		if ent.IsNotFound(err) {
-			return 0,false,http.StatusNotFound,fmt.Errorf("gea %s no encontrado",inputLoggind.UserName)
+			return 0,http.StatusNotFound,fmt.Errorf("gea %s no encontrado",inputLoggind.UserName)
 		}
-		return 0,false,http.StatusInternalServerError,fmt.Errorf("error DB: %w",err)	
+		return 0,http.StatusInternalServerError,fmt.Errorf("error DB: %w",err)	
 	}
 	if geaCliente.Edges.PasswordChofer==nil {
-		return 0,false,http.StatusInternalServerError,fmt.Errorf("inconsistente el cliente no tiene un password")
+		return 0,http.StatusInternalServerError,fmt.Errorf("inconsistente el cliente no tiene un password")
 	}
 	datosPassword:=geaCliente.Edges.PasswordChofer
 	passwordSevice:=NewPasswordService()
 	verify:=passwordSevice.verifyPassword(datosPassword.Algoritmo,inputLoggind.Password,datosPassword.PasswordHash,datosPassword.PasswordSalt)
 	if !verify {
-		return 0,false,http.StatusUnauthorized,fmt.Errorf("contraseña incorrecta")
+		return 0,http.StatusUnauthorized,fmt.Errorf("contraseña incorrecta")
 	}
 	if err:=tx.Commit();err!=nil {
-		return 0,false,http.StatusInternalServerError,err
+		return 0,http.StatusInternalServerError,err
 	}
-	return geaCliente.Edges.Chofer.ID,verify,http.StatusOK,nil
+	return geaCliente.Edges.Chofer.ID,http.StatusOK,nil
 }

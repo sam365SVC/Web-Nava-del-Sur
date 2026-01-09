@@ -1,11 +1,11 @@
 package services
 
 import (
+	"ApiChofer/dto"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 )
@@ -25,41 +25,38 @@ func NewLoggindServices(client *http.Client, baseURL string) *LoggindServices {
 	}
 }
 
-func (s *LoggindServices) GetFindEmail(ctx context.Context,email string) (int, int, error) {
+func (s *LoggindServices) GetFindEmail(ctx context.Context,input dto.ApiUsuarioInputFindGmail) (dto.ApiUsuarioResponseFindGmail,int, error) {
 	ctx,cancel:=context.WithTimeout(ctx,5*time.Second)
 	defer cancel()
-	requestBody,err:=json.Marshal(map[string]string{
-		"email":email,
-	})
+	
+	requestBody,err:=json.Marshal(input)
 	if err!=nil {
-		return 0,http.StatusInternalServerError,fmt.Errorf("error creando JSON: %w",err)
+		return dto.ApiUsuarioResponseFindGmail{},http.StatusInternalServerError,fmt.Errorf("error creando JSON: %w",err)
 	}
-	url:=s.baseURL+"/chofer/email"
-
+	url:=s.baseURL+"/api/v1/usuario/buscar/email"
 	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,url,bytes.NewBuffer(requestBody))
 	if err!=nil {
-		return 0,http.StatusInternalServerError,fmt.Errorf("error creando request: %w",err)
+		return dto.ApiUsuarioResponseFindGmail{},http.StatusInternalServerError,fmt.Errorf("error creando request: %w",err)
 	}
 	req.Header.Set("Content-Type","application/json")
 	resp,err:=s.client.Do(req)
 	if err!=nil {
-		return 0,http.StatusBadGateway,fmt.Errorf("error contactando API chofer: %w",err)
+		return dto.ApiUsuarioResponseFindGmail{},http.StatusBadGateway,fmt.Errorf("error contactando API chofer: %w",err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode!=http.StatusOK {
-		limited,_:=io.ReadAll(io.LimitReader(resp.Body,4096))
-		_=limited
-		return 0,http.StatusBadGateway,fmt.Errorf("la API Chofer respondio con un status: %d",resp.StatusCode)
+		var errorResponse dto.ApiUsuarioError
+		if err:=json.NewDecoder(resp.Body).Decode(&errorResponse);err==nil &&errorResponse.Error!=""{
+			return dto.ApiUsuarioResponseFindGmail{},resp.StatusCode,fmt.Errorf("api usuario error: %s",errorResponse.Error)
+		}
+		return dto.ApiUsuarioResponseFindGmail{},resp.StatusCode,fmt.Errorf("api usuario respondio con status: %d",resp.StatusCode)
 	}
-	type ApiChoferId struct{
-		Id	int	`json:"id"`
-	}
-	var datosAdmin ApiChoferId
+	var datosAdmin dto.ApiUsuarioResponseFindGmail
 	if err:=json.NewDecoder(resp.Body).Decode(&datosAdmin);err!=nil {
-		return 0,http.StatusInternalServerError,fmt.Errorf("error al decoficar respuesta de api chofer: %w",err)
+		return dto.ApiUsuarioResponseFindGmail{},http.StatusInternalServerError,fmt.Errorf("error al decoficar respuesta de api chofer: %w",err)
 	}
 	if datosAdmin.Id<=0 {
-		return 0,http.StatusInternalServerError,fmt.Errorf("id invalido en la respuesta de api chofer")
+		return dto.ApiUsuarioResponseFindGmail{},http.StatusInternalServerError,fmt.Errorf("id invalido en la respuesta de api chofer")
 	}
-	return datosAdmin.Id,http.StatusOK, nil
+	return datosAdmin,http.StatusOK, nil
 }

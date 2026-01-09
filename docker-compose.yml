@@ -1,36 +1,36 @@
 version: '3.8'
 services:
-  api-chofer:
-    build: ./ApiChofer 
-    container_name: ms_chofer_api
+  api-usuario:
+    build: ./ApiUsuario 
+    container_name: ms_usuario_api
     ports:
       - "8080:8080"
     environment:
-      - DB_HOST=db-chofer
+      - DB_HOST=db-usuario
       - DB_USER=sam2002
       - DB_PASSWORD=Svillca2002$SVC
-      - DB_NAME=Db_Chofer
+      - DB_NAME=Db_Usuario
       - DB_PORT=5432
     depends_on:
-      db-chofer:
+      db-usuario:
         condition: service_healthy
     networks:
       - naval_sur_network
-  db-chofer:
+  db-usuario:
     image: postgres:15-alpine
-    container_name: ms_chofer_db
+    container_name: ms_usuario_db
     environment:
       POSTGRES_USER: sam2002
       POSTGRES_PASSWORD: Svillca2002$SVC
-      POSTGRES_DB: Db_Chofer
+      POSTGRES_DB: Db_Usuario
     ports:
       - "5432:5432"
     volumes:
-      - pg_data_chofer:/var/lib/postgresql/data
+      - pg_data_usuario:/var/lib/postgresql/data
     networks:
       - naval_sur_network
     healthcheck:
-      test: ["CMD-SHELL","pg_isready -U sam2002 -d Db_Chofer"]
+      test: ["CMD-SHELL","pg_isready -U sam2002 -d Db_Usuario"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -46,7 +46,9 @@ services:
       - DB_NAME=Db_ClienteChofer
       - DB_PORT=5432
       # IMPORTANTE: Aquí le dices dónde está la otra API
-      - API_CHOFER_URL=http://api-chofer:8080
+      - API_CHOFER_URL=http://api-usuario:8080
+      # JWT: KEY
+      - JWT_SECRET=32546a32e0a265c2821311960510b30be5f3237dbdb703074a95cb5e73cacef50fdca8f2ebf914d0a3720854bd1132dffd20e06a25a826af6270d9d8f0ff2e8b
     depends_on:
       - db-cliente-chofer
     networks:
@@ -69,5 +71,5 @@ networks:
     driver: bridge
   
 volumes:
-  pg_data_chofer:
+  pg_data_usuario:
   pg_data_cliente:

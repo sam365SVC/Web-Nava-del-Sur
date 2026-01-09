@@ -10,8 +10,8 @@ type ClienteChoferResponse struct {
 	PagadoHasta string  `json:"pagado_hasta"`
 }
 type ClienteChoferCreate struct {
-	CIChofer int     `json:"CI" validate:"required,gte=10000,lte=100000000"`
-	Gea      string  `json:"GEA" validate:"required"`
+	CIChofer int     `json:"CI" validate:"required,gt=10000,lte=100000000"`
+	Gea      string  `json:"GEA" validate:"required,is_gea"`
 	Saldo    float32 `json:"saldo" validate:"omitempty,gte=0"`
 }
 type ClienteChoferUpdate struct {
